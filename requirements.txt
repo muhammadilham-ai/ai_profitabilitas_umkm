@@ -1,1 +1,6 @@
-
+streamlit
+pandas
+plotly>=5.11.0
+python-dotenv
+google-genai
+openpyxl
