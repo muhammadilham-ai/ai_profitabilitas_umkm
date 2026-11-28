@@ -28,7 +28,7 @@ if GEMINI_API_KEY:
 else:
     client = None
 
-MODEL_ID = "gemini-2.5-flash"
+MODEL_ID = "gemini-3-flash-live"
 
 #######################################
 # FUNGSI ANALISIS PROFITABILITAS (RULE-BASED)
