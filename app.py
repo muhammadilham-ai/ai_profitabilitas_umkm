@@ -28,7 +28,7 @@ if GEMINI_API_KEY:
 else:
     client = None
 
-MODEL_ID = "gemini-2.5-flash"  # Menggunakan model Gemini terbaru yang stabil
+MODEL_ID = "gemini-3.5-flash-lite"  # Menggunakan model Gemini terbaru yang stabil
 
 #######################################
 # FUNGSI AGREGASI & ANALISIS PROFITABILITAS
