@@ -15,7 +15,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 st.title("💰 AI Product Profitability & Pricing Advisor")
-st.caption("Analisis HPP, Margin Laba & Strategi Harga UMKM berbasis Akuntansi Biaya + Gemini AI")
+st.caption("Analisis HPP, Margin Laba & Strategi Harga Retail berbasis Akuntansi Biaya + Gemini AI")
 
 #######################################
 # LOAD API (Gemini)
@@ -28,24 +28,42 @@ if GEMINI_API_KEY:
 else:
     client = None
 
-MODEL_ID = "gemini-3.5-flash-lite"
+MODEL_ID = "gemini-2.5-flash"  # Menggunakan model Gemini terbaru yang stabil
 
 #######################################
-# FUNGSI ANALISIS PROFITABILITAS (RULE-BASED)
+# FUNGSI AGREGASI & ANALISIS PROFITABILITAS
 #######################################
 def analyze_profitability(df: pd.DataFrame) -> pd.DataFrame:
     data = df.copy()
     
-    # Perhitungan Akuntansi Biaya Dasar
-    data["Total_Biaya_Unit"] = data["HPP_Modal"] + data["Biaya_Tambahan"]
-    data["Laba_Unit"] = data["Harga_Jual"] - data["Total_Biaya_Unit"]
-    data["Margin_Persen"] = (data["Laba_Unit"] / data["Harga_Jual"]) * 100
-    data["Total_Omzet"] = data["Harga_Jual"] * data["Qty_Terjual"]
-    data["Total_Laba"] = data["Laba_Unit"] * data["Qty_Terjual"]
+    # Hitung biaya tambahan per transaksi (pengiriman + platform + packing)
+    data["biaya_tambahan_trx"] = (
+        data["biaya_pengiriman"] + data["biaya_platform"] + data["biaya_packing"]
+    )
+
+    # Agregasi dari level transaksi (55k rows) ke level produk
+    agg_df = data.groupby(["nama_produk", "kategori", "brand"], as_index=False).agg(
+        Qty_Terjual=("qty", "sum"),
+        Rata2_Harga_List=("harga_list", "mean"),
+        Rata2_Diskon_Persen=("diskon_persen", "mean"),
+        Total_Omzet=("total_penjualan", "sum"),
+        Total_HPP_Modal=("biaya_produksi", "sum"),
+        Total_Biaya_Tambahan=("biaya_tambahan_trx", "sum"),
+        Total_Biaya=("total_biaya", "sum"),
+        Total_Laba=("profit", "sum")
+    )
+
+    # Perhitungan Metrik Rata-rata per Unit & Margin
+    agg_df["Harga_Jual_Nett_Unit"] = agg_df["Total_Omzet"] / agg_df["Qty_Terjual"]
+    agg_df["HPP_Modal_Unit"] = agg_df["Total_HPP_Modal"] / agg_df["Qty_Terjual"]
+    agg_df["Biaya_Tambahan_Unit"] = agg_df["Total_Biaya_Tambahan"] / agg_df["Qty_Terjual"]
+    agg_df["Total_Biaya_Unit"] = agg_df["Total_Biaya"] / agg_df["Qty_Terjual"]
+    agg_df["Laba_Unit"] = agg_df["Total_Laba"] / agg_df["Qty_Terjual"]
+    agg_df["Margin_Persen"] = (agg_df["Total_Laba"] / agg_df["Total_Omzet"]) * 100
 
     # Batas rata-rata untuk klasifikasi 4 Kuadran (Menu Engineering)
-    avg_qty = data["Qty_Terjual"].mean()
-    avg_margin = data["Margin_Persen"].mean()
+    avg_qty = agg_df["Qty_Terjual"].mean()
+    avg_margin = agg_df["Margin_Persen"].mean()
 
     def classify(row):
         if row["Laba_Unit"] <= 0:
@@ -59,8 +77,8 @@ def analyze_profitability(df: pd.DataFrame) -> pd.DataFrame:
         else:
             return "⚠️ Beban (Kurang Laris & Margin Tipis)"
 
-    data["Kategori_Produk"] = data.apply(classify, axis=1)
-    return data.sort_values(by="Total_Laba", ascending=False)
+    agg_df["Kategori_Produk"] = agg_df.apply(classify, axis=1)
+    return agg_df.sort_values(by="Total_Laba", ascending=False)
 
 #######################################
 # FUNGSI AI COMMENTARY (GEMINI)
@@ -69,17 +87,25 @@ def generate_pricing_advice(analyzed_df: pd.DataFrame) -> str:
     if not client:
         return "⚠️ AI Commentary tidak aktif (GEMINI_API_KEY belum diatur)."
 
-    summary_cols = ["Nama_Produk", "Qty_Terjual", "Harga_Jual", "Total_Biaya_Unit", "Laba_Unit", "Margin_Persen", "Total_Laba", "Kategori_Produk"]
-    text_summary = analyzed_df[summary_cols].to_string(index=False)
+    summary_cols = [
+        "nama_produk", "kategori", "Qty_Terjual", "Rata2_Diskon_Persen",
+        "Harga_Jual_Nett_Unit", "HPP_Modal_Unit", "Biaya_Tambahan_Unit",
+        "Laba_Unit", "Margin_Persen", "Total_Laba", "Kategori_Produk"
+    ]
+    text_summary = analyzed_df[summary_cols].round(2).to_string(index=False)
 
     prompt = f"""
-    Anda adalah Konsultan Akuntansi Biaya & Strategi Bisnis UMKM. Analisis data profitabilitas produk berikut:
+    Anda adalah Konsultan Akuntansi Biaya & Strategi Bisnis Retail/UMKM. Analisis data profitabilitas produk hasil agregasi berikut:
     {text_summary}
 
+    Catatan konteks data:
+    - Harga_Jual_Nett_Unit sudah memperhitungkan potongan diskon (Rata2_Diskon_Persen).
+    - Biaya_Tambahan_Unit mencakup biaya pengiriman, biaya admin platform (Tokopedia/Shopee), dan biaya packing.
+
     Berikan analisis praktis dalam bahasa Indonesia meliputi:
-    1. **Evaluasi Kesehatan Margin**: Produk mana yang menyumbang laba terbesar dan mana yang diam-diam menggerus keuntungan/rugi.
-    2. **Strategi Penyesuaian Harga & HPP**: Rekomendasi kenaikan harga atau efisiensi biaya untuk produk kategori 'Kuda Beban' atau 'Rugi'.
-    3. **Strategi Bundling / Promosi**: Cara menggabungkan produk 'Bintang' dengan produk 'Potensial' agar penjualan naik.
+    1. **Evaluasi Kesehatan Margin & Dampak Biaya Platform/Diskon**: Produk mana yang menyumbang laba terbesar dan produk mana yang marginnya tergerus oleh diskon atau biaya tambahan (ongkir/platform/packing).
+    2. **Strategi Penyesuaian Harga & Efisiensi Biaya**: Rekomendasi kenaikan harga, pengaturan batas diskon maksimal, atau efisiensi biaya untuk produk kategori 'Kuda Beban' atau 'Beban'.
+    3. **Strategi Bundling / Promosi**: Cara menggabungkan produk 'Bintang' dengan produk 'Potensial' agar perputaran stok meningkat tanpa mengorbankan margin.
     """
     try:
         response = client.models.generate_content(
@@ -94,19 +120,46 @@ def generate_pricing_advice(analyzed_df: pd.DataFrame) -> str:
 #######################################
 # DATA UPLOAD & DASHBOARD
 #######################################
-uploaded_file = st.file_uploader("📂 Upload Data Penjualan & HPP Produk (Excel/CSV)", type=["xlsx", "xls", "csv"])
+uploaded_file = st.file_uploader("📂 Upload Data Transaksi Retail (CSV/Excel)", type=["xlsx", "xls", "csv"])
 
 if uploaded_file:
-    if uploaded_file.name.endswith(".csv"):
-        df = pd.read_csv(uploaded_file)
-    else:
-        df = pd.read_excel(uploaded_file)
+    # Cache pembacaan file agar cepat untuk 55.000 baris
+    @st.cache_data
+    def load_data(file):
+        if file.name.endswith(".csv"):
+            return pd.read_csv(file)
+        return pd.read_excel(file)
 
-    required_cols = {"Nama_Produk", "Qty_Terjual", "Harga_Jual", "HPP_Modal", "Biaya_Tambahan"}
+    df = load_data(uploaded_file)
+
+    required_cols = {
+        "nama_produk", "kategori", "brand", "qty", "harga_list", "harga_jual",
+        "diskon_persen", "total_penjualan", "biaya_produksi", "biaya_pengiriman",
+        "biaya_platform", "biaya_packing", "total_biaya", "profit"
+    }
+
     if required_cols.issubset(df.columns):
-        # Simpan hasil ke session_state agar hemat API saat chat
-        if "last_file" not in st.session_state or st.session_state.last_file != uploaded_file.name:
-            st.session_state.last_file = uploaded_file.name
+        # Sidebar Filter untuk eksplorasi per Channel atau Kategori
+        st.sidebar.header("🔍 Filter Analisis")
+        
+        if "channel_penjualan" in df.columns:
+            channels = ["Semua Channel"] + sorted(df["channel_penjualan"].dropna().unique().tolist())
+            selected_channel = st.sidebar.selectbox("Channel Penjualan", channels)
+            if selected_channel != "Semua Channel":
+                df = df[df["channel_penjualan"] == selected_channel]
+        else:
+            selected_channel = "Semua Channel"
+
+        categories = ["Semua Kategori"] + sorted(df["kategori"].dropna().unique().tolist())
+        selected_category = st.sidebar.selectbox("Kategori Produk", categories)
+        if selected_category != "Semua Kategori":
+            df = df[df["kategori"] == selected_category]
+
+        # Kunci state berdasarkan kombinasi nama file + filter aktif
+        state_key = f"{uploaded_file.name}_{selected_channel}_{selected_category}"
+
+        if "last_state_key" not in st.session_state or st.session_state.last_state_key != state_key:
+            st.session_state.last_state_key = state_key
             st.session_state.analyzed_df = analyze_profitability(df)
             st.session_state.ai_advice = generate_pricing_advice(st.session_state.analyzed_df)
             st.session_state.chat_history = [
@@ -116,11 +169,12 @@ if uploaded_file:
         res_df = st.session_state.analyzed_df
 
         # Ringkasan KPI
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Total Omzet", f"Rp {res_df['Total_Omzet'].sum():,.0f}")
-        col2.metric("Total Laba Bersih", f"Rp {res_df['Total_Laba'].sum():,.0f}")
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Total Transaksi", f"{len(df):,} Order")
+        col2.metric("Total Omzet", f"Rp {res_df['Total_Omzet'].sum():,.0f}")
+        col3.metric("Total Laba Bersih", f"Rp {res_df['Total_Laba'].sum():,.0f}")
         avg_m = (res_df["Total_Laba"].sum() / res_df["Total_Omzet"].sum()) * 100
-        col3.metric("Rata-rata Margin Bersih", f"{avg_m:.1f}%")
+        col4.metric("Rata-rata Margin Bersih", f"{avg_m:.1f}%")
 
         # Grafik 4 Kuadran (Scatter Plot)
         st.subheader("🎯 Matriks Profitabilitas Produk (Kuantitas vs Margin %)")
@@ -130,16 +184,48 @@ if uploaded_file:
             y="Margin_Persen",
             size="Total_Omzet",
             color="Kategori_Produk",
-            hover_name="Nama_Produk",
-            text="Nama_Produk",
-            labels={"Qty_Terjual": "Jumlah Terjual (Unit)", "Margin_Persen": "Margin Laba Bersih (%)"}
+            hover_name="nama_produk",
+            hover_data={
+                "kategori": True,
+                "Rata2_Diskon_Persen": ":.1f",
+                "Laba_Unit": ":,.0f",
+                "Total_Laba": ":,.0f"
+            },
+            text="nama_produk",
+            labels={
+                "Qty_Terjual": "Total Terjual (Unit)",
+                "Margin_Persen": "Margin Laba Bersih (%)"
+            }
         )
+        # Tambahkan garis batas rata-rata kuadran
+        fig.add_hline(y=res_df["Margin_Persen"].mean(), line_dash="dash", line_color="gray", annotation_text="Rata-rata Margin")
+        fig.add_vline(x=res_df["Qty_Terjual"].mean(), line_dash="dash", line_color="gray", annotation_text="Rata-rata Qty")
         fig.update_traces(textposition="top center")
         st.plotly_chart(fig, use_container_width=True)
 
         # Tabel Hasil Perhitungan
         st.subheader("📋 Rincian Perhitungan HPP & Margin per Produk")
-        st.dataframe(res_df, use_container_width=True)
+        display_cols = [
+            "nama_produk", "kategori", "Qty_Terjual", "Rata2_Harga_List",
+            "Rata2_Diskon_Persen", "Harga_Jual_Nett_Unit", "HPP_Modal_Unit",
+            "Biaya_Tambahan_Unit", "Laba_Unit", "Margin_Persen",
+            "Total_Omzet", "Total_Laba", "Kategori_Produk"
+        ]
+        st.dataframe(
+            res_df[display_cols].style.format({
+                "Qty_Terjual": "{:,.0f}",
+                "Rata2_Harga_List": "Rp {:,.0f}",
+                "Rata2_Diskon_Persen": "{:.1f}%",
+                "Harga_Jual_Nett_Unit": "Rp {:,.0f}",
+                "HPP_Modal_Unit": "Rp {:,.0f}",
+                "Biaya_Tambahan_Unit": "Rp {:,.0f}",
+                "Laba_Unit": "Rp {:,.0f}",
+                "Margin_Persen": "{:.2f}%",
+                "Total_Omzet": "Rp {:,.0f}",
+                "Total_Laba": "Rp {:,.0f}",
+            }),
+            use_container_width=True
+        )
 
         # Rekomendasi Gemini AI
         st.subheader("🤖 Rekomendasi Konsultan AI (Gemini)")
@@ -150,7 +236,7 @@ if uploaded_file:
         for msg in st.session_state.chat_history:
             st.chat_message(msg["role"]).write(msg["content"])
 
-        if question := st.chat_input("Contoh: Jika harga produk terlaris dinaikkan 10%, berapa tambahan labanya?"):
+        if question := st.chat_input("Contoh: Jika diskon produk terlaris dikurangi 5%, berapa tambahan labanya?"):
             st.session_state.chat_history.append({"role": "user", "content": question})
             st.chat_message("user").write(question)
 
@@ -167,7 +253,7 @@ if uploaded_file:
                         model=MODEL_ID,
                         contents=gemini_contents,
                         config=types.GenerateContentConfig(
-                            system_instruction=f"Anda adalah Konsultan Akuntansi Biaya UMKM. Data produk:\n{res_df.to_string(index=False)}",
+                            system_instruction=f"Anda adalah Konsultan Akuntansi Biaya Retail. Data agregasi produk:\n{res_df[display_cols].to_string(index=False)}",
                             temperature=0.5
                         )
                     )
@@ -177,6 +263,7 @@ if uploaded_file:
                 except Exception as e:
                     st.error(f"❌ Error chat: {e}")
     else:
-        st.warning(f"⚠️ File harus memiliki kolom: {', '.join(required_cols)}")
+        missing = required_cols - set(df.columns)
+        st.warning(f"⚠️ Kolom berikut tidak ditemukan di file: {', '.join(missing)}")
 else:
-    st.info("⬆️ Upload file Excel/CSV dengan kolom: Nama_Produk, Qty_Terjual, Harga_Jual, HPP_Modal, Biaya_Tambahan.")
+    st.info("⬆️ Upload file `retail_indonesia_55k.csv` untuk memulai analisis.")
